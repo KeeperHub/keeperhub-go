@@ -1,6 +1,7 @@
 package keeperhub_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -179,4 +180,69 @@ func TestErrorClassifiers(t *testing.T) {
 			assert.Equal(t, tc.unauthed, keeperhub.IsUnauthorized(tc.err))
 		})
 	}
+}
+
+func TestWorkflowErrorClassifiers(t *testing.T) {
+	tests := []struct {
+		name                                 string
+		status                               int
+		body                                 string
+		precondition, keyConflict, canonical bool
+	}{
+		{"412", http.StatusPreconditionFailed, `{"error":"PRECONDITION_FAILED"}`, true, false, false},
+		{"409 key conflict", http.StatusConflict, `{"error":"KEY_CONFLICT"}`, false, true, false},
+		{"409 other conflict", http.StatusConflict, `{"error":"Workflow has run history"}`, false, false, false},
+		{"KEY_CONFLICT code on another status", http.StatusBadRequest, `{"error":"KEY_CONFLICT"}`, false, false, false},
+		{"422 non canonical", http.StatusUnprocessableEntity, `{"error":"NON_CANONICAL_DEFINITION","issues":[]}`, false, false, true},
+		{"422 other gate", http.StatusUnprocessableEntity, `{"error":"INVALID_ACTION_CONFIG"}`, false, false, false},
+		{"non-JSON 409", http.StatusConflict, `KEY_CONFLICT`, false, false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fmt.Errorf("saving: %w", keeperhub.NewAPIError(newErrorResponse(t, tc.status, tc.body)))
+
+			assert.Equal(t, tc.precondition, keeperhub.IsPreconditionFailed(err))
+			assert.Equal(t, tc.keyConflict, keeperhub.IsKeyConflict(err))
+			assert.Equal(t, tc.canonical, keeperhub.IsNonCanonicalDefinition(err))
+		})
+	}
+	assert.False(t, keeperhub.IsPreconditionFailed(errors.New("boom")))
+	assert.False(t, keeperhub.IsKeyConflict(nil))
+	assert.False(t, keeperhub.IsNonCanonicalDefinition(nil))
+}
+
+func TestAPIError_CurrentETag(t *testing.T) {
+	apiErr := keeperhub.NewAPIError(newErrorResponse(t, http.StatusPreconditionFailed, `{"error":"PRECONDITION_FAILED","currentEtag":"\"e1\"\r\nX-Injected: 1"}`))
+
+	assert.Equal(t, `"e1" X-Injected: 1`, apiErr.CurrentETag(), "control characters never reach a later If-Match")
+	assert.Empty(t, keeperhub.NewAPIError(newErrorResponse(t, http.StatusPreconditionFailed, `{"error":"PRECONDITION_FAILED"}`)).CurrentETag())
+	assert.Empty(t, (&keeperhub.APIError{StatusCode: http.StatusPreconditionFailed}).CurrentETag())
+}
+
+func TestAPIError_DefinitionIssues(t *testing.T) {
+	apiErr := keeperhub.NewAPIError(newErrorResponse(t, http.StatusUnprocessableEntity,
+		`{"error":"NON_CANONICAL_DEFINITION","issues":[{"path":"nodes[0]\u001b[31m","code":"X","message":"line\none","expected":{"a":[1,2]}}]}`))
+
+	assert.Equal(t, []keeperhub.DefinitionIssue{
+		{Path: "nodes[0][31m", Code: "X", Message: "line one", Expected: json.RawMessage(`{"a":[1,2]}`)},
+	}, apiErr.DefinitionIssues())
+
+	for _, body := range []string{`{"error":"NON_CANONICAL_DEFINITION"}`, `{"issues":"nope"}`, `not json`, `{"issues":["nope",7]}`} {
+		assert.Nil(t, keeperhub.NewAPIError(newErrorResponse(t, http.StatusUnprocessableEntity, body)).DefinitionIssues(), body)
+	}
+}
+
+func TestAPIError_DefinitionIssuesKeepsTheValidItems(t *testing.T) {
+	apiErr := keeperhub.NewAPIError(newErrorResponse(t, http.StatusUnprocessableEntity, `{"error":"NON_CANONICAL_DEFINITION","issues":[
+		"not an issue",
+		{"path":"nodes[0].id","code":"MISSING_ID\u0007","message":"add an id"},
+		{"path":5,"code":"X","message":"bad path type"},
+		null,
+		{"path":"edges[0].target","code":"UNKNOWN_NODE","message":"no such node"}
+	]}`))
+
+	assert.Equal(t, []keeperhub.DefinitionIssue{
+		{Path: "nodes[0].id", Code: "MISSING_ID", Message: "add an id"},
+		{Path: "edges[0].target", Code: "UNKNOWN_NODE", Message: "no such node"},
+	}, apiErr.DefinitionIssues())
 }

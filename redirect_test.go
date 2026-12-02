@@ -355,17 +355,67 @@ func TestRedirect_307OnGETCrossOriginIsFollowedWithoutCredentials(t *testing.T) 
 	assert.Empty(t, last.header.Get("CF-Access-Client-Secret"))
 }
 
-func TestRedirect_302OnPOSTBecomesGET(t *testing.T) {
+func TestRedirect_MethodChangingRedirectIsNotFollowed(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther} {
+			t.Run(fmt.Sprintf("%s %d", method, status), func(t *testing.T) {
+				srv, rec := redirectOnce(t, status, func(self string) string { return self + "/next" })
+				client := newClient(t, keeperhub.ClientOptions{Host: srv.URL})
+
+				_, err := client.DoJSON(context.Background(), method, "/api/x", map[string]int{"n": 1}, nil)
+
+				var apiErr *keeperhub.APIError
+				require.ErrorAs(t, err, &apiErr, "the caller gets the redirect response itself")
+				assert.Equal(t, status, apiErr.StatusCode)
+				assert.Equal(t, 1, rec.count(), "the write never becomes a GET")
+			})
+		}
+	}
+}
+
+func TestRedirect_302OnGETIsFollowed(t *testing.T) {
 	srv, rec := redirectOnce(t, http.StatusFound, func(self string) string { return self + "/next" })
 	client := newClient(t, keeperhub.ClientOptions{Host: srv.URL})
 
-	_, err := client.DoJSON(context.Background(), http.MethodPost, "/api/x", map[string]int{"n": 1}, nil)
+	_, err := client.DoJSON(context.Background(), http.MethodGet, "/api/x", nil, nil)
 	require.NoError(t, err)
 
-	last := rec.last(t)
-	assert.Equal(t, "GET /next", last.line())
-	assert.Empty(t, last.body)
+	assert.Equal(t, "GET /next", rec.last(t).line())
 	assert.Equal(t, 2, rec.count())
+}
+
+func TestRedirect_302OnPutWorkflowByKeyIsAnError(t *testing.T) {
+	rec := &capture{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.record(r)
+		if r.Method != http.MethodPut {
+			_, _ = w.Write([]byte(`{"name":"Alerts","changed":false}`))
+			return
+		}
+		http.Redirect(w, r, "/next", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	client := newClient(t, keeperhub.ClientOptions{Host: srv.URL})
+
+	got, err := client.PutWorkflowByKey(context.Background(), "acme", keeperhub.WorkflowInput{Name: "Alerts"})
+
+	var apiErr *keeperhub.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusFound, apiErr.StatusCode)
+	assert.Nil(t, got)
+	assert.Equal(t, 1, rec.count())
+}
+
+func TestRedirectPolicy_PlainClientGets302ForPOST(t *testing.T) {
+	srv, rec := redirectOnce(t, http.StatusFound, func(self string) string { return self + "/next" })
+	plain := &http.Client{CheckRedirect: keeperhub.RedirectPolicy()}
+
+	resp, err := plain.Post(srv.URL+"/api/x", "application/json", strings.NewReader(`{"n":1}`))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusFound, resp.StatusCode)
+	assert.Equal(t, 1, rec.count())
 }
 
 func TestRedirectPolicy_PlainClientGets307ForPOST(t *testing.T) {
