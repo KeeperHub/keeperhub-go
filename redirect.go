@@ -32,10 +32,15 @@ var credentialHeaders = []string{headerAuthorization, "Proxy-Authorization", "Co
 // clients that talk to KeeperHub. It follows up to 10 redirects and refuses
 // any redirect from https to http.
 //
+// A redirect that would change the method, such as a 301, 302 or 303 after a
+// POST, PUT, PATCH or DELETE, is not followed: the client gets the 3xx
+// response itself, so a write never turns into a silent GET.
+//
 // A 307 or 308 resends the method and body, so for a POST, PUT or PATCH
-// without an Idempotency-Key it is not followed: the client gets the 307 or
-// 308 response itself. A 307 or 308 that would resend a body to another
-// origin is refused with an error, whatever the method.
+// without an Idempotency-Key it is not followed either. A Client also follows
+// it for PutWorkflowByKey and CanonicalizeWorkflow, which are safe to send
+// again. A 307 or 308 that would resend a body to another origin is refused
+// with an error, whatever the method.
 //
 // On a redirect to another origin than the first request, it drops every
 // header except Accept, Content-Type, User-Agent, KeeperHub-Version and the
@@ -57,9 +62,12 @@ func RedirectPolicy(safeHeaders ...string) func(req *http.Request, via []*http.R
 		if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
 			return errInsecureRedirect
 		}
+		if req.Method != via[0].Method {
+			return http.ErrUseLastResponse
+		}
 		crossOrigin := !sameOrigin(via[0].URL, req.URL)
 		if req.Response != nil && (req.Response.StatusCode == http.StatusTemporaryRedirect || req.Response.StatusCode == http.StatusPermanentRedirect) {
-			if !replayable(req) {
+			if !replayableRedirect(req) {
 				return http.ErrUseLastResponse
 			}
 			if crossOrigin && req.Body != nil && req.Body != http.NoBody {

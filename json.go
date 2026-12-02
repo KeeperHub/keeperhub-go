@@ -21,8 +21,9 @@ const maxDrain = 4 << 10
 
 // requestConfig collects the RequestOptions of one DoJSON call.
 type requestConfig struct {
-	header http.Header
-	meta   *ResponseMeta
+	header     http.Header
+	meta       *ResponseMeta
+	replaySafe bool
 }
 
 // ResponseMeta is what a response says about itself beyond its body.
@@ -56,6 +57,28 @@ func WithHeader(key, value string) RequestOption {
 // a POST, PUT or PATCH be retried after a server or transport error.
 func WithIdempotencyKey(key string) RequestOption {
 	return WithHeader(headerIdempotencyKey, key)
+}
+
+// WithIfMatch sends etag as the If-Match header, so a PUT or PATCH fails with
+// a 412 instead of overwriting a newer version. On PutWorkflowByKey, "*"
+// means the workflow must already exist.
+func WithIfMatch(etag string) RequestOption {
+	return WithHeader(headerIfMatch, etag)
+}
+
+// WithIfNoneMatch sends etag as the If-None-Match header. On
+// PutWorkflowByKey, "*" means the workflow must not exist yet: a live
+// workflow that holds the key fails the request with a 412.
+func WithIfNoneMatch(etag string) RequestOption {
+	return WithHeader(headerIfNoneMatch, etag)
+}
+
+// replaySafe marks a request whose repeat cannot change the outcome, so it is
+// retried after a server or transport error like a GET.
+func replaySafe() RequestOption {
+	return func(c *requestConfig) {
+		c.replaySafe = true
+	}
 }
 
 // WithResponseMeta fills meta from the final response, on success and on an
@@ -114,7 +137,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, in, out any, o
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.do(req, cfg.header)
+	resp, err := c.do(req, cfg.header, cfg.replaySafe)
 	if err != nil {
 		return nil, err
 	}

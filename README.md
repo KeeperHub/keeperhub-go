@@ -1,8 +1,9 @@
 # keeperhub-go
 
 Go client for the [KeeperHub](https://keeperhub.com) REST API. It covers
-projects, tags, workflow failure alerts, chains, action schemas and
-integrations, and exposes `DoJSON` for any other endpoint.
+workflows (by id and by key), projects, tags, workflow failure alerts,
+chains, action schemas and integrations, and exposes `DoJSON` for any other
+endpoint.
 
 ## Install
 
@@ -68,7 +69,8 @@ response body takes.
 
 Every typed method and `DoJSON` take request options. `WithHeader` sets a
 header on one request (an empty value blanks a client-wide one),
-`WithIdempotencyKey` sends an `Idempotency-Key`, and `WithResponseMeta` fills
+`WithIdempotencyKey` sends an `Idempotency-Key`, `WithIfMatch` and
+`WithIfNoneMatch` send `If-Match` and `If-None-Match`, and `WithResponseMeta` fills
 a `ResponseMeta` with the status, `ETag`, `Deprecation`, `Sunset`, `Link`,
 `Warning` and request id of the final response, on success and on an API
 error alike:
@@ -114,8 +116,67 @@ if keeperhub.IsNotFound(err) {
 }
 ```
 
+The workflow API adds `IsPreconditionFailed` (412, a stale `If-Match`),
+`IsKeyConflict` (409 `KEY_CONFLICT`) and `IsNonCanonicalDefinition` (422
+`NON_CANONICAL_DEFINITION`). On the `*APIError`, `CurrentETag` returns the
+ETag of the version the server holds and `DefinitionIssues` lists what
+strict mode refused:
+
+```go
+var apiErr *keeperhub.APIError
+if keeperhub.IsPreconditionFailed(err) && errors.As(err, &apiErr) {
+	// Re-read the workflow; the server holds apiErr.CurrentETag().
+}
+```
+
 Typed methods refuse an empty id, `.` and `..` with `ErrInvalidID` before any
-request is sent.
+request is sent, and a workflow key that `ValidateWorkflowKey` refuses with
+`ErrInvalidWorkflowKey`.
+
+## Workflows
+
+A workflow can carry a key, a stable name such as `acme/balance-alerts` that
+is unique among the organization's live workflows. A key matches
+`^[a-z0-9][a-z0-9._/-]{0,127}$` and has no empty, `.` or `..` segment
+between slashes; `ValidateWorkflowKey` checks it without a request.
+
+- `GetWorkflow` and `GetWorkflowByKey` read one workflow. Its server-owned
+  fields, such as the id and `ETag`, are under `Meta`.
+- `PutWorkflowByKey` creates or fully replaces the workflow that holds a key,
+  in strict mode: a definition the server would rewrite is refused with a 422
+  instead. Omitted fields reset to their defaults. A request that matches the
+  stored workflow writes nothing and returns `Changed` false. Pass
+  `WithIfMatch(workflow.Meta.ETag)` to replace only the version you read, or
+  `WithIfMatch("*")` to require that the workflow exists, and
+  `WithIfNoneMatch("*")` to create it only when no live workflow holds the
+  key. The PUT is retried after a server or transport error; when the first
+  attempt was applied, a retry with a specific `If-Match` or with
+  `If-None-Match: *` fails with a 412, so read the workflow again before
+  treating that 412 as a lost race. Body warnings and `Deprecation`,
+  `Sunset` and `Link` headers come back in `Warnings`.
+- `UpdateWorkflow` patches a workflow by id. `Set(value)` and `Null[T]()`
+  send a nullable field such as `Key` or `ProjectID`; the zero value leaves it
+  out of a `WorkflowPatch`, and encodes as `null` anywhere else.
+- `DeleteWorkflowByKey` soft-deletes a workflow and keeps its run history,
+  unless `purgeHistory` is true.
+- `ListWorkflows` filters by an exact `Key` or a `KeyPrefix`.
+- `CanonicalizeWorkflow` returns what a save would store and the issues it
+  would refuse, without saving.
+
+`EqualDefinitions` compares two sets of nodes and edges the way the server
+does. It ignores key order, node positions, `data.status` and other UI-only
+keys, keeps array order, and compares numbers as the float64 values the
+server stores (`9007199254740993` equals `9007199254740992`, `1e-400` equals
+`0`), so a local file and the stored workflow are equal when a save would
+change nothing. A number too large for a float64, such as `1e400`, is an
+error, since the server would store it as `null`:
+
+```go
+equal, err := keeperhub.EqualDefinitions(
+	keeperhub.WorkflowDefinition{Nodes: local.Nodes, Edges: local.Edges},
+	keeperhub.WorkflowDefinition{Nodes: stored.Nodes, Edges: stored.Edges},
+)
+```
 
 ## Retries
 
@@ -125,8 +186,9 @@ budget (at most 10), or to `0` to turn retries off.
 - A 429 with a `Retry-After` header is retried for every method, since the
   server did not process the request. A 429 without one is returned at once.
 - A 5xx or a transport error is retried only for `GET`, `HEAD`, `OPTIONS` and
-  `DELETE`, or for a request that carries an `Idempotency-Key`. A `POST`,
-  `PUT` or `PATCH` without one is never sent twice.
+  `DELETE`, for a request that carries an `Idempotency-Key`, and for
+  `PutWorkflowByKey` and `CanonicalizeWorkflow`, whose repeat cannot change
+  the outcome. Any other `POST`, `PUT` or `PATCH` is never sent twice.
 - A `Retry-After` on a 429 or 503 is honoured up to 30 seconds and reported
   to `OnRetryWait`. Other retries back off exponentially between 1 and 30
   seconds. Every wait ends early when the context is cancelled.
@@ -151,9 +213,14 @@ never leave the origin, on any later hop either.
 
 A 307 or 308 asks for the same method and body again. For a `POST`, `PUT`
 or `PATCH` without an `Idempotency-Key`, the client does not follow it and
-returns the 307 or 308 as an `*APIError`. A 307 or 308 that would resend a
-request body to another origin is refused with an error for every method.
-A 301, 302 or 303 after a `POST` is followed as a `GET` without a body.
+returns the 307 or 308 as an `*APIError`; `PutWorkflowByKey` and
+`CanonicalizeWorkflow` follow it, since they are safe to send again. A 307
+or 308 that would resend a request body to another origin is refused with an
+error for every method.
+
+A redirect that would change the method, such as a 301, 302 or 303 after a
+`POST`, `PUT`, `PATCH` or `DELETE`, is not followed either: the client
+returns the 3xx as an `*APIError`, so a write never becomes a silent `GET`.
 
 If `HTTPClient` has its own `CheckRedirect`, the client's policy runs first
 and the caller's function runs after it, only for redirects the policy

@@ -78,6 +78,79 @@ func IsUnauthorized(err error) bool {
 	return hasStatus(err, http.StatusUnauthorized)
 }
 
+// IsPreconditionFailed reports whether err is an *APIError with status 412:
+// the If-Match ETag no longer matches. APIError.CurrentETag names the
+// version the server holds.
+func IsPreconditionFailed(err error) bool {
+	return hasStatus(err, http.StatusPreconditionFailed)
+}
+
+// IsKeyConflict reports whether err is a 409 KEY_CONFLICT: another live
+// workflow in the organization already holds the key.
+func IsKeyConflict(err error) bool {
+	return hasCode(err, http.StatusConflict, codeKeyConflict)
+}
+
+// IsNonCanonicalDefinition reports whether err is a 422
+// NON_CANONICAL_DEFINITION: strict mode refused a definition the server would
+// have rewritten. APIError.DefinitionIssues lists what it would change.
+func IsNonCanonicalDefinition(err error) bool {
+	return hasCode(err, http.StatusUnprocessableEntity, codeNonCanonicalDefinition)
+}
+
+// Error codes of the workflow API, as the envelope's "error" field holds them.
+const (
+	codeKeyConflict            = "KEY_CONFLICT"
+	codeNonCanonicalDefinition = "NON_CANONICAL_DEFINITION"
+)
+
+// hasCode reports whether err is an *APIError with status and the envelope code.
+func hasCode(err error, status int, code string) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != status {
+		return false
+	}
+	return jsonString(apiErr.bodyField("error")) == code
+}
+
+// CurrentETag returns the "currentEtag" of a 412 PRECONDITION_FAILED body,
+// the ETag of the version the server holds, or "" when the body has none.
+func (e *APIError) CurrentETag() string {
+	return cleanText(jsonString(e.bodyField("currentEtag")))
+}
+
+// DefinitionIssues returns the "issues" of a 422 NON_CANONICAL_DEFINITION
+// body, or nil when the body has none or was cut at 64 KiB. An item that is
+// not an issue object, null included, is skipped. Text fields are cleaned like the
+// APIError's own.
+func (e *APIError) DefinitionIssues() []DefinitionIssue {
+	var items []json.RawMessage
+	if json.Unmarshal(e.bodyField("issues"), &items) != nil {
+		return nil
+	}
+	var issues []DefinitionIssue
+	for _, item := range items {
+		var issue *DefinitionIssue
+		if json.Unmarshal(item, &issue) != nil || issue == nil {
+			continue
+		}
+		issue.Path = cleanText(issue.Path)
+		issue.Code = cleanText(issue.Code)
+		issue.Message = cleanText(issue.Message)
+		issues = append(issues, *issue)
+	}
+	return issues
+}
+
+// bodyField returns one top-level field of the JSON body, or nil.
+func (e *APIError) bodyField(name string) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(e.Body, &fields) != nil {
+		return nil
+	}
+	return fields[name]
+}
+
 func hasStatus(err error, statuses ...int) bool {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {

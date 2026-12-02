@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -315,4 +316,60 @@ func TestTransportErrorIsRetriedForGET(t *testing.T) {
 
 	require.ErrorContains(t, err, "giving up after 4 attempt(s)")
 	assert.Equal(t, int32(4), calls.Load())
+}
+
+func TestReplaySafeMarkDoesNotLeakThroughAReusedContext(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"Alerts","changed":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	var reused context.Context
+	client := newClient(t, keeperhub.ClientOptions{
+		Host:       srv.URL,
+		OnResponse: func(resp *http.Response) { reused = resp.Request.Context() },
+	})
+	keeperhub.SetRetryWaitForTest(client, time.Millisecond)
+
+	_, err := client.PutWorkflowByKey(context.Background(), "acme", keeperhub.WorkflowInput{Name: "Alerts"})
+	require.NoError(t, err)
+	require.NotNil(t, reused)
+
+	_, err = client.DoJSON(reused, http.MethodPost, "/api/x", map[string]int{"n": 1}, nil)
+
+	var apiErr *keeperhub.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, int32(1), posts.Load(), "a POST is not replayed because its context came from a replay-safe call")
+}
+
+func TestUpdateWorkflowIsNotReplayed(t *testing.T) {
+	srv, calls := statusServer(t, http.StatusBadGateway, "", 100)
+	client := newClient(t, keeperhub.ClientOptions{Host: srv.URL})
+	keeperhub.SetRetryWaitForTest(client, time.Millisecond)
+
+	_, err := client.UpdateWorkflow(context.Background(), "w1", keeperhub.WorkflowPatch{Name: ptr("Alerts")})
+
+	var apiErr *keeperhub.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, int32(1), calls.Load(), "a PATCH is sent once")
+}
+
+func TestDoPOSTIsNotReplayed(t *testing.T) {
+	srv, calls := statusServer(t, http.StatusBadGateway, "", 100)
+	client := newClient(t, keeperhub.ClientOptions{Host: srv.URL})
+	keeperhub.SetRetryWaitForTest(client, time.Millisecond)
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/x", strings.NewReader(`{"n":1}`))
+	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	assert.Equal(t, int32(1), calls.Load(), "a POST through Do is sent once")
 }

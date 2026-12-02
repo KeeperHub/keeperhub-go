@@ -33,6 +33,13 @@ func replayable(req *http.Request) bool {
 	return req.Header.Get(headerIdempotencyKey) != ""
 }
 
+// replayableRedirect reports whether a redirected req may be sent again: it
+// is replayable, or the client marked the request it came from as replay-safe.
+func replayableRedirect(req *http.Request) bool {
+	marked, _ := req.Context().Value(replayableKey{}).(bool)
+	return marked || replayable(req)
+}
+
 // checkRetry retries a 429 that names a Retry-After for any method, since the
 // server did not process it. Other failures follow the retryablehttp default
 // policy, but only for requests that are safe to replay.
