@@ -1,9 +1,9 @@
 # keeperhub-go
 
 Go client for the [KeeperHub](https://keeperhub.com) REST API. It covers
-workflows (by id and by key), projects, tags, workflow failure alerts,
-chains, action schemas and integrations, and exposes `DoJSON` for any other
-endpoint.
+workflows (by id and by key), projects, tags, integrations, workflow and
+organization failure alerts, the address book, chains and action schemas,
+and exposes `DoJSON` for any other endpoint.
 
 ## Install
 
@@ -203,6 +203,30 @@ for _, difference := range differences {
 }
 ```
 
+## Integrations, alerts and the address book
+
+- `ListIntegrations`, `GetIntegration`, `CreateIntegration`,
+  `UpdateIntegration` and `DeleteIntegration` manage stored connections.
+  Credentials go in `SecretConfig` and other values in `Config`; both are
+  sent as one config object, so a key may be in only one. Secrets are never
+  returned: `GetIntegration` gives `Config` without them and names the stored
+  ones in `StoredSecretKeys`. On update, `Config` keys left out keep their
+  value, an empty secret keeps the stored one, and `ClearedConfigKeys`
+  removes keys. The `web3` integration (`IntegrationTypeWeb3`) is the
+  organization's wallet; the server keeps it, one per organization.
+- `GetOrgFailureAlerts` and `UpdateOrgFailureAlerts` read and replace an
+  organization's failure alert settings. Send back the `Version` you read; a
+  stale one fails with a 409 that `IsConflict` reports. A 409 can also mean
+  that a concurrent save added the same channel, and neither carries a stable
+  code, so do not re-read and retry on every 409: report it, or compare the
+  fresh settings with what you meant to save before trying again. Nil
+  `Channels` keep the stored ones, and an empty slice removes them.
+- `ListAddressBookEntries`, `GetAddressBookEntry`, `CreateAddressBookEntry`,
+  `UpdateAddressBookEntry` and `DeleteAddressBookEntry` manage named EVM
+  addresses, stored in lower case. The API has no single-entry route, so
+  `GetAddressBookEntry` lists them and returns a 404 `*APIError` when none
+  matches.
+
 ## Retries
 
 The client retries up to 3 times by default; set `RetryMax` to change the
@@ -212,8 +236,9 @@ budget (at most 10), or to `0` to turn retries off.
   server did not process the request. A 429 without one is returned at once.
 - A 5xx or a transport error is retried only for `GET`, `HEAD`, `OPTIONS` and
   `DELETE`, for a request that carries an `Idempotency-Key`, and for
-  `PutWorkflowByKey` and `CanonicalizeWorkflow`, whose repeat cannot change
-  the outcome. Any other `POST`, `PUT` or `PATCH` is never sent twice.
+  `PutWorkflowByKey`, `CanonicalizeWorkflow`, `UpdateIntegration` and
+  `UpdateAddressBookEntry`, whose repeat cannot change the outcome. Any
+  other `POST`, `PUT` or `PATCH` is never sent twice.
 - A `Retry-After` on a 429 or 503 is honoured up to 30 seconds and reported
   to `OnRetryWait`. Other retries back off exponentially between 1 and 30
   seconds. Every wait ends early when the context is cancelled.
@@ -238,10 +263,10 @@ never leave the origin, on any later hop either.
 
 A 307 or 308 asks for the same method and body again. For a `POST`, `PUT`
 or `PATCH` without an `Idempotency-Key`, the client does not follow it and
-returns the 307 or 308 as an `*APIError`; `PutWorkflowByKey` and
-`CanonicalizeWorkflow` follow it, since they are safe to send again. A 307
-or 308 that would resend a request body to another origin is refused with an
-error for every method.
+returns the 307 or 308 as an `*APIError`; `PutWorkflowByKey`,
+`CanonicalizeWorkflow`, `UpdateIntegration` and `UpdateAddressBookEntry`
+follow it, since they are safe to send again. A 307 or 308 that would resend
+a request body to another origin is refused with an error for every method.
 
 A redirect that would change the method, such as a 301, 302 or 303 after a
 `POST`, `PUT`, `PATCH` or `DELETE`, is not followed either: the client

@@ -101,8 +101,8 @@ type Client struct {
 // with exponential backoff between 1s and 30s. A 429 is retried for any method
 // when it carries a Retry-After; a 5xx or transport error is retried only for
 // GET, HEAD, OPTIONS and DELETE, a request with an Idempotency-Key header, and
-// PutWorkflowByKey and CanonicalizeWorkflow, whose repeat cannot change the
-// outcome.
+// PutWorkflowByKey, CanonicalizeWorkflow, UpdateIntegration and
+// UpdateAddressBookEntry, whose repeat cannot change the outcome.
 // Retry-After waits are capped at 30s. When retries run out on a response,
 // that response is returned rather than an error.
 func NewClient(opts ClientOptions) (*Client, error) {
