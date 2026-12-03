@@ -3,13 +3,17 @@ package keeperhub_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	keeperhub "github.com/keeperhub/keeperhub-go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,6 +138,7 @@ func objects(items []any) []map[string]any {
 	return out
 }
 
+// requireEqual checks EqualDefinitions both ways and that DefinitionDifferences agrees.
 func requireEqual(t *testing.T, want bool, a, b keeperhub.WorkflowDefinition) {
 	t.Helper()
 	got, err := keeperhub.EqualDefinitions(a, b)
@@ -142,6 +147,9 @@ func requireEqual(t *testing.T, want bool, a, b keeperhub.WorkflowDefinition) {
 	got, err = keeperhub.EqualDefinitions(b, a)
 	require.NoError(t, err)
 	require.Equal(t, want, got, "equality is symmetric")
+	differences, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+	require.Equal(t, want, len(differences) == 0, "differences %v", differences)
 }
 
 func TestEqualDefinitions_Fixtures(t *testing.T) {
@@ -312,4 +320,337 @@ func TestEqualDefinitions_NamesAnOverflowingNumber(t *testing.T) {
 		keeperhub.WorkflowDefinition{Nodes: valid, Edges: valid})
 
 	require.ErrorContains(t, err, "decoding nodes: number 1e400 is out of range")
+}
+
+// nodeDefs builds a definition pair that differs only in nodes.
+func nodeDefs(a, b string) (keeperhub.WorkflowDefinition, keeperhub.WorkflowDefinition) {
+	edges := json.RawMessage(`[]`)
+	return keeperhub.WorkflowDefinition{Nodes: json.RawMessage(a), Edges: edges},
+		keeperhub.WorkflowDefinition{Nodes: json.RawMessage(b), Edges: edges}
+}
+
+func TestDefinitionDifferences(t *testing.T) {
+	added, removed, changed := keeperhub.DifferenceAdded, keeperhub.DifferenceRemoved, keeperhub.DifferenceChanged
+	tests := []struct {
+		name string
+		a, b string
+		want []keeperhub.DefinitionDifference
+	}{
+		{"key added", `[{"data":{}}]`, `[{"data":{"label":"x"}}]`, []keeperhub.DefinitionDifference{{"nodes[0].data.label", added}}},
+		{"key removed", `[{"data":{"label":"x"}}]`, `[{"data":{}}]`, []keeperhub.DefinitionDifference{{"nodes[0].data.label", removed}}},
+		{"value changed", `[{"data":{"n":1}}]`, `[{"data":{"n":2}}]`, []keeperhub.DefinitionDifference{{"nodes[0].data.n", changed}}},
+		{"type changed", `[{"data":{"l":{}}}]`, `[{"data":{"l":[]}}]`, []keeperhub.DefinitionDifference{{"nodes[0].data.l", changed}}},
+		{"scalar became object", `[{"data":{"l":1}}]`, `[{"data":{"l":{"a":1}}}]`, []keeperhub.DefinitionDifference{{"nodes[0].data.l", changed}}},
+		{"null is not missing", `[{"id":"a","data":null}]`, `[{"id":"a"}]`, []keeperhub.DefinitionDifference{{"nodes[0].data", removed}}},
+		{"array item added", `[{"data":{"l":[1]}}]`, `[{"data":{"l":[1,2]}}]`, []keeperhub.DefinitionDifference{{"nodes[0].data.l[1]", added}}},
+		{"array item removed", `[{"id":"a"},{"id":"b"}]`, `[{"id":"a"}]`, []keeperhub.DefinitionDifference{{"nodes[1]", removed}}},
+		{"node order", `[{"id":"a"},{"id":"b"}]`, `[{"id":"b"},{"id":"a"}]`, []keeperhub.DefinitionDifference{{"nodes[0].id", changed}, {"nodes[1].id", changed}}},
+		{"quoted keys", `[{"data":{"a.b":1,"":1,"x-y":1,"$ok_1":1}}]`, `[{"data":{"a.b":2,"":2,"x-y":2,"$ok_1":2}}]`, []keeperhub.DefinitionDifference{
+			{`nodes[0].data[""]`, changed}, {"nodes[0].data.$ok_1", changed}, {`nodes[0].data["a.b"]`, changed}, {`nodes[0].data["x-y"]`, changed},
+		}},
+		{"non-array nodes", `{}`, `[]`, []keeperhub.DefinitionDifference{{"nodes", changed}}},
+		{"ignored keys", `[{"id":"a","position":{"x":1},"data":{"status":"ok"}}]`, `[{"id":"a","selected":true,"data":{}}]`, nil},
+		{"numbers as float64", `[{"data":{"n":9007199254740993,"z":-0}}]`, `[{"data":{"n":9007199254740992,"z":0}}]`, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := nodeDefs(tc.a, tc.b)
+			got, err := keeperhub.DefinitionDifferences(a, b)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDefinitionDifferences_Edges(t *testing.T) {
+	nodes := json.RawMessage(`[{"id":"a"}]`)
+	a := keeperhub.WorkflowDefinition{Nodes: nodes, Edges: json.RawMessage(`[{"id":"e1","source":"a","target":"b","label":"x"},{"id":"e2"}]`)}
+	b := keeperhub.WorkflowDefinition{Nodes: json.RawMessage(`[{"id":"z"}]`), Edges: json.RawMessage(`[{"id":"e1","source":"a","target":"c","sourceHandle":"true"}]`)}
+
+	got, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+
+	require.Equal(t, []keeperhub.DefinitionDifference{
+		{"nodes[0].id", keeperhub.DifferenceChanged},
+		{"edges[0].sourceHandle", keeperhub.DifferenceAdded},
+		{"edges[0].target", keeperhub.DifferenceChanged},
+		{"edges[1]", keeperhub.DifferenceRemoved},
+	}, got, "nodes come before edges and keys are sorted")
+}
+
+func TestDefinitionDifferences_Fixtures(t *testing.T) {
+	for _, name := range fixtureCases(t) {
+		t.Run(name, func(t *testing.T) {
+			canonical := readDefinition(t, name, "canonical.json")
+			got, err := keeperhub.DefinitionDifferences(canonical, variant(t, canonical, func(nodes, edges []any) {
+				for _, node := range objects(nodes) {
+					node["position"] = map[string]any{"x": json.Number("1")}
+				}
+			}))
+			require.NoError(t, err)
+			require.Empty(t, got)
+		})
+	}
+
+	got, err := keeperhub.DefinitionDifferences(readDefinition(t, "edges-ui-fields", "input.json"), readDefinition(t, "edges-ui-fields", "canonical.json"))
+	require.NoError(t, err)
+	require.Equal(t, []keeperhub.DefinitionDifference{
+		{"nodes[1].data.config.conditionConfig.group.id", keeperhub.DifferenceAdded},
+		{"nodes[1].data.config.conditionConfig.group.rules[0].id", keeperhub.DifferenceAdded},
+	}, got, "the server adds condition ids")
+}
+
+func TestDefinitionDifferences_Cap(t *testing.T) {
+	items := make([]string, 0, 150)
+	for i := range 150 {
+		items = append(items, fmt.Sprintf(`{"id":"n%d"}`, i))
+	}
+	a, b := nodeDefs("["+strings.Join(items, ",")+"]", `[]`)
+	b.Edges = json.RawMessage(`[{"id":"e1"}]`)
+
+	got, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+
+	require.Len(t, got, keeperhub.MaxDefinitionDifferences, "edges add nothing once nodes reach the cap")
+	assert.Equal(t, keeperhub.DefinitionDifference{Path: "nodes[0]", Kind: keeperhub.DifferenceRemoved}, got[0])
+	assert.Equal(t, keeperhub.DefinitionDifference{Path: "nodes[99]", Kind: keeperhub.DifferenceRemoved}, got[99], "the first differences in order are kept")
+}
+
+func TestDefinitionDifferences_CapInsideAnObject(t *testing.T) {
+	keys := make([]string, 0, 150)
+	for i := range 150 {
+		keys = append(keys, fmt.Sprintf(`"k%03d":%d`, i, i))
+	}
+	a, b := nodeDefs(`[{"data":{`+strings.Join(keys, ",")+`}},{"id":"extra"}]`, `[{"data":{}}]`)
+
+	got, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+
+	require.Len(t, got, keeperhub.MaxDefinitionDifferences)
+	assert.Equal(t, "nodes[0].data.k099", got[99].Path)
+}
+
+func TestDefinitionDifferences_OrderIsStable(t *testing.T) {
+	keys := make([]string, 0, 40)
+	for i := range 40 {
+		keys = append(keys, fmt.Sprintf(`"k%02d":%d`, i, i))
+	}
+	a, b := nodeDefs(`[{"data":{`+strings.Join(keys, ",")+`}}]`, `[{"data":{}}]`)
+
+	first, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+	require.Len(t, first, 40)
+	for i, difference := range first {
+		assert.Equal(t, fmt.Sprintf("nodes[0].data.k%02d", i), difference.Path)
+	}
+	for range 20 {
+		again, err := keeperhub.DefinitionDifferences(a, b)
+		require.NoError(t, err)
+		require.Equal(t, first, again)
+	}
+}
+
+func TestDefinitionDifferences_KeyQuoting(t *testing.T) {
+	tests := []struct{ key, path string }{
+		{"1a", `nodes[0].data["1a"]`},
+		{"0", `nodes[0].data["0"]`},
+		{"_a1", `nodes[0].data._a1`},
+		{`x"].y["z`, `nodes[0].data["x\"].y[\"z"]`},
+		{"a\nb\u0007", `nodes[0].data["a\nb\a"]`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.path, func(t *testing.T) {
+			key, err := json.Marshal(tc.key)
+			require.NoError(t, err)
+			a, b := nodeDefs(`[{"data":{`+string(key)+`:1}}]`, `[{"data":{`+string(key)+`:2}}]`)
+
+			got, err := keeperhub.DefinitionDifferences(a, b)
+			require.NoError(t, err)
+
+			require.Equal(t, []keeperhub.DefinitionDifference{{Path: tc.path, Kind: keeperhub.DifferenceChanged}}, got)
+		})
+	}
+}
+
+// deepNodes nests depth objects under one node's data, each under a key of keyLen bytes.
+func deepNodes(depth, keyLen int, leaf string) string {
+	key := `"` + strings.Repeat("k", keyLen) + `":`
+	return `[{"data":` + strings.Repeat("{"+key, depth) + leaf + strings.Repeat("}", depth) + `}]`
+}
+
+func TestDefinitionDifferences_LongPathsKeepTheirTail(t *testing.T) {
+	a, b := nodeDefs(deepNodes(9000, 40, `{"leaf":1}`), deepNodes(9000, 40, `{"leaf":2}`))
+
+	got, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+
+	require.Len(t, got, 1)
+	path := got[0].Path
+	assert.LessOrEqual(t, len(path), 1024)
+	assert.Regexp(t, `^\.\.\.(\.k{40})+\.leaf$`, path, "only whole steps follow the ellipsis")
+
+	longKey := strings.Repeat("é", 2000) + "end"
+	keyJSON, err := json.Marshal(longKey)
+	require.NoError(t, err)
+	a, b = nodeDefs(`[{"data":{`+string(keyJSON)+`:1}}]`, `[{"data":{}}]`)
+	got, err = keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.LessOrEqual(t, len(got[0].Path), 1024)
+	assert.True(t, strings.HasPrefix(got[0].Path, `...[..."é`), got[0].Path)
+	assert.True(t, utf8.ValidString(got[0].Path), "a path is never cut inside a character")
+	assert.True(t, strings.HasSuffix(got[0].Path, `end"]`), got[0].Path)
+}
+
+// allocated returns the bytes f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+func TestDefinitionDifferences_AllocationIsLinearInDepth(t *testing.T) {
+	measure := func(depth int) uint64 {
+		a, b := nodeDefs(deepNodes(depth, 64, "1"), deepNodes(depth, 64, "1"))
+		return allocated(func() {
+			equal, err := keeperhub.EqualDefinitions(a, b)
+			require.NoError(t, err)
+			require.True(t, equal)
+			differences, err := keeperhub.DefinitionDifferences(a, b)
+			require.NoError(t, err)
+			require.Empty(t, differences)
+		})
+	}
+	small, large := measure(2000), measure(4000)
+
+	assert.Less(t, float64(large)/float64(small), 3.0, "twice the depth allocates %d bytes against %d", large, small)
+}
+
+// onePath returns the single path where data holds key with 1 against 2.
+func onePath(t *testing.T, key string) string {
+	t.Helper()
+	keyJSON, err := json.Marshal(key)
+	require.NoError(t, err)
+	a, b := nodeDefs(`[{"data":{`+string(keyJSON)+`:1}}]`, `[{"data":{`+string(keyJSON)+`:2}}]`)
+	got, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	return got[0].Path
+}
+
+func TestDefinitionDifferences_PathCut(t *testing.T) {
+	// "nodes[0].data." is 14 bytes, so a plain key of 1010 bytes makes exactly 1024.
+	fits := strings.Repeat("a", 1010)
+	recipient := `"].config.recipient` + strings.Repeat("a", 996) + "amount"
+	tests := []struct {
+		name, key, want string
+	}{
+		{"exactly the limit is kept whole", fits, "nodes[0].data." + fits},
+		{"one byte over drops whole leading steps", fits + "b", "...[0].data." + fits + "b"},
+		{"steps that fit only without the ellipsis are dropped too", fits + "bcd", "....data." + fits + "bcd"},
+		{"a cut path may use the full limit", fits + "bc", "...[0].data." + fits + "bc"},
+		{"an over-long key keeps a quoted tail at the maximum", strings.Repeat("a", 5000), `...[..."` + strings.Repeat("a", 1014) + `"]`},
+		{"escapes are never split", strings.Repeat("\x01", 2000), `...[..."` + strings.Repeat(`\x01`, 253) + `"]`},
+		{"a key that looks like a path stays inside its quotes", recipient, `...[..."` + recipient[7:] + `"]`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := onePath(t, tc.key)
+
+			require.Equal(t, tc.want, got)
+			assert.LessOrEqual(t, len(got), 1024)
+		})
+	}
+	assert.Len(t, onePath(t, strings.Repeat("a", 5000)), 1024, "the documented maximum is reached exactly")
+	assert.Len(t, onePath(t, fits), 1024)
+	assert.Len(t, onePath(t, fits+"bc"), 1024, "a cut path that lands on the limit keeps every step that fits")
+}
+
+func TestDefinitionDifferences_LongKeyInsideThePathIsDropped(t *testing.T) {
+	keyJSON, err := json.Marshal(strings.Repeat("z", 5000))
+	require.NoError(t, err)
+	a, b := nodeDefs(`[{"data":{`+string(keyJSON)+`:{"x":1}}}]`, `[{"data":{`+string(keyJSON)+`:{"x":2}}}]`)
+
+	got, err := keeperhub.DefinitionDifferences(a, b)
+	require.NoError(t, err)
+
+	require.Equal(t, []keeperhub.DefinitionDifference{{Path: "....x", Kind: keeperhub.DifferenceChanged}}, got)
+}
+
+func TestDefinitionDifferences_RenderingStaysSmall(t *testing.T) {
+	// leafWith builds an object of 100 keys whose values come from value.
+	leafWith := func(keyLen int, value int) string {
+		keys := make([]string, 0, keeperhub.MaxDefinitionDifferences)
+		for i := range keeperhub.MaxDefinitionDifferences {
+			keys = append(keys, fmt.Sprintf(`"%s%03d":%d`, strings.Repeat("x", keyLen), i, value))
+		}
+		return "{" + strings.Join(keys, ",") + "}"
+	}
+	tests := map[string]struct{ depth, deepKeyLen, leafKeyLen int }{
+		"deep paths": {depth: 9000, deepKeyLen: 40, leafKeyLen: 1},
+		"long keys":  {depth: 1, deepKeyLen: 1, leafKeyLen: 50000},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			a, b := nodeDefs(deepNodes(tc.depth, tc.deepKeyLen, leafWith(tc.leafKeyLen, 1)), deepNodes(tc.depth, tc.deepKeyLen, leafWith(tc.leafKeyLen, 2)))
+			equalCost := allocated(func() {
+				_, err := keeperhub.EqualDefinitions(a, b)
+				require.NoError(t, err)
+			})
+			var got []keeperhub.DefinitionDifference
+			differencesCost := allocated(func() {
+				var err error
+				got, err = keeperhub.DefinitionDifferences(a, b)
+				require.NoError(t, err)
+			})
+
+			require.Len(t, got, keeperhub.MaxDefinitionDifferences)
+			for _, difference := range got {
+				assert.LessOrEqual(t, len(difference.Path), 1024)
+			}
+			assert.Less(t, int64(differencesCost)-int64(equalCost), int64(1<<20),
+				"rendering %d paths allocates %d bytes over the walk itself", keeperhub.MaxDefinitionDifferences, int64(differencesCost)-int64(equalCost))
+		})
+	}
+}
+
+func TestEqualDefinitions_IsFalseOnError(t *testing.T) {
+	valid := json.RawMessage(`[]`)
+	for _, nodes := range []string{`[{"data":{"n":1e400}}]`, `[{]`} {
+		bad := keeperhub.WorkflowDefinition{Nodes: json.RawMessage(nodes), Edges: valid}
+		same := bad
+		equal, err := keeperhub.EqualDefinitions(bad, same)
+		require.Error(t, err)
+		assert.False(t, equal, nodes)
+		equal, err = keeperhub.EqualDefinitions(keeperhub.WorkflowDefinition{Nodes: valid, Edges: valid}, bad)
+		require.Error(t, err)
+		assert.False(t, equal, nodes)
+	}
+}
+
+func TestEqualDefinitions_OverflowErrorIsStable(t *testing.T) {
+	a, b := nodeDefs(`[{"data":{"z":1e400,"m":3e400,"b":2e400,"q":4e400}}]`, `[]`)
+	for range 30 {
+		_, err := keeperhub.EqualDefinitions(a, b)
+		require.ErrorContains(t, err, "number 2e400 is out of range")
+	}
+}
+
+func TestDefinitionDifferences_FailsLikeEqualDefinitions(t *testing.T) {
+	valid := keeperhub.WorkflowDefinition{Nodes: json.RawMessage(`[]`), Edges: json.RawMessage(`[]`)}
+	for _, bad := range []keeperhub.WorkflowDefinition{
+		{Nodes: nil, Edges: valid.Edges},
+		{Nodes: json.RawMessage(`[{]`), Edges: valid.Edges},
+		{Nodes: valid.Nodes, Edges: json.RawMessage(`[{"data":{"n":1e400}}]`)},
+	} {
+		_, equalErr := keeperhub.EqualDefinitions(bad, valid)
+		_, err := keeperhub.DefinitionDifferences(bad, valid)
+		require.Error(t, err)
+		assert.Equal(t, equalErr.Error(), err.Error())
+		_, err = keeperhub.DefinitionDifferences(valid, bad)
+		require.Error(t, err)
+	}
 }

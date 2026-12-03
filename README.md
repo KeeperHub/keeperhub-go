@@ -178,6 +178,28 @@ equal, err := keeperhub.EqualDefinitions(
 )
 ```
 
+`DefinitionDifferences` applies the same rule and says where two definitions
+differ, read as if the first were edited into the second: each entry is a
+path such as `nodes[0].data.label` or `edges[1].target` with the kind
+`added` (only in the second), `removed` (only in the first) or `changed`.
+Paths match the server's issue paths when every key is a plain identifier
+(letters, digits, `_` and `$`, not starting with a digit). Any other key is
+quoted, as in `nodes[0].data["a.b"]`, where the server writes it bare. A
+path is at most 1024 bytes: a longer one drops whole leading steps for a
+leading `...`, and a key too long on its own keeps only its quoted end,
+marked as in `...[..."end of the key"]`, which no whole key step can look
+like (those start with `["`), so what follows `...` is always well formed.
+The order is fixed (nodes before edges, array items by index, object keys
+sorted), and the list stops at `MaxDefinitionDifferences` (100) entries, so
+a result of exactly that length may have been cut:
+
+```go
+differences, err := keeperhub.DefinitionDifferences(local, canonical)
+for _, difference := range differences {
+	fmt.Printf("%s (%s)\n", difference.Path, difference.Kind)
+}
+```
+
 ## Retries
 
 The client retries up to 3 times by default; set `RetryMax` to change the

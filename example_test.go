@@ -188,3 +188,27 @@ func ExampleEqualDefinitions() {
 	fmt.Println(equal)
 	// Output: true
 }
+
+func ExampleDefinitionDifferences() {
+	local := keeperhub.WorkflowDefinition{
+		Nodes: json.RawMessage(`[{"id":"a1","type":"action","data":{"label":"Check","config":{"limit":100,"note":"x"}}}]`),
+		Edges: json.RawMessage(`[{"id":"e1","source":"t1","target":"a1"}]`),
+	}
+	canonical := keeperhub.WorkflowDefinition{
+		Nodes: json.RawMessage(`[{"id":"a1","type":"action","data":{"label":"Check","config":{"limit":200,"id":"c1"}}}]`),
+		Edges: json.RawMessage(`[{"id":"e1","source":"t1","target":"a2"}]`),
+	}
+
+	differences, err := keeperhub.DefinitionDifferences(local, canonical)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, difference := range differences {
+		fmt.Printf("%s (%s)\n", difference.Path, difference.Kind)
+	}
+	// Output:
+	// nodes[0].data.config.id (added)
+	// nodes[0].data.config.limit (changed)
+	// nodes[0].data.config.note (removed)
+	// edges[0].target (changed)
+}
