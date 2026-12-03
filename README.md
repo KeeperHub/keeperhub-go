@@ -156,7 +156,10 @@ between slashes; `ValidateWorkflowKey` checks it without a request.
   `Sunset` and `Link` headers come back in `Warnings`.
 - `UpdateWorkflow` patches a workflow by id. `Set(value)` and `Null[T]()`
   send a nullable field such as `Key` or `ProjectID`; the zero value leaves it
-  out of a `WorkflowPatch`, and encodes as `null` anywhere else.
+  out of a `WorkflowPatch`, and encodes as `null` anywhere else. `IsListed`,
+  `ListedSlug`, `PriceUSDCPerCall` and `InputSchema` publish a workflow as a
+  callable tool; listing needs a slug and an input schema, and the slug is
+  fixed while the workflow is listed.
 - `DeleteWorkflowByKey` soft-deletes a workflow and keeps its run history,
   unless `purgeHistory` is true.
 - `ListWorkflows` filters by an exact `Key` or a `KeyPrefix`.

@@ -91,6 +91,31 @@ func TestGetWorkflow(t *testing.T) {
 	assert.Equal(t, wantWorkflow, compactWorkflow(t, *got))
 }
 
+func TestGetWorkflow_ListingFields(t *testing.T) {
+	client, _ := fakeWorkflowAPI(t, http.StatusOK, nil,
+		`{"name":"Balance","isListed":true,"listedSlug":"acme-balance","priceUsdcPerCall":"0.050000","inputSchema":{"type":"object"},"meta":{"id":"w1"}}`)
+
+	got, err := client.GetWorkflow(context.Background(), "w1")
+	require.NoError(t, err)
+
+	assert.True(t, got.IsListed)
+	assert.Equal(t, ptr("acme-balance"), got.ListedSlug)
+	assert.Equal(t, ptr("0.050000"), got.PriceUSDCPerCall)
+	assert.JSONEq(t, `{"type":"object"}`, string(got.InputSchema))
+}
+
+func TestUpdateWorkflow_ListingRefusals(t *testing.T) {
+	client, _ := fakeWorkflowAPI(t, http.StatusUnprocessableEntity, nil,
+		`{"error":"INPUT_SCHEMA_REQUIRED","message":"Listed workflows must declare an inputSchema."}`)
+
+	_, err := client.UpdateWorkflow(context.Background(), "w1", keeperhub.WorkflowPatch{IsListed: ptr(true), ListedSlug: keeperhub.Set("acme-balance")})
+
+	var apiErr *keeperhub.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode)
+	assert.Equal(t, "INPUT_SCHEMA_REQUIRED: Listed workflows must declare an inputSchema.", apiErr.Message)
+}
+
 func TestGetWorkflowByKey(t *testing.T) {
 	header := http.Header{"Etag": {`"stale-header"`}}
 	client, rec := fakeWorkflowAPI(t, http.StatusOK, header, workflowJSON)
@@ -358,6 +383,24 @@ func TestUpdateWorkflow(t *testing.T) {
 				"name": "Alerts", "description": nil, "enabled": false, "projectId": "p2", "tagId": nil,
 				"nodes": []any{}, "edges": []any{},
 			},
+		},
+		{
+			"list",
+			keeperhub.WorkflowPatch{
+				IsListed:         ptr(true),
+				ListedSlug:       keeperhub.Set("acme-balance"),
+				PriceUSDCPerCall: keeperhub.Set("0.05"),
+				InputSchema:      json.RawMessage(`{"type":"object"}`),
+			},
+			map[string]any{
+				"isListed": true, "listedSlug": "acme-balance", "priceUsdcPerCall": "0.05",
+				"inputSchema": map[string]any{"type": "object"},
+			},
+		},
+		{
+			"unlist and clear the price",
+			keeperhub.WorkflowPatch{IsListed: ptr(false), PriceUSDCPerCall: keeperhub.Null[string]()},
+			map[string]any{"isListed": false, "priceUsdcPerCall": nil},
 		},
 	}
 	for _, tc := range tests {

@@ -23,7 +23,15 @@ type Workflow struct {
 	// them with EqualDefinitions, not byte for byte.
 	Nodes json.RawMessage `json:"nodes"`
 	Edges json.RawMessage `json:"edges"`
-	Meta  WorkflowMeta    `json:"meta"`
+	// IsListed is true while the workflow is published as a callable tool at
+	// its ListedSlug.
+	IsListed   bool    `json:"isListed"`
+	ListedSlug *string `json:"listedSlug"`
+	// PriceUSDCPerCall is a decimal string such as "0.05", or nil when free.
+	PriceUSDCPerCall *string `json:"priceUsdcPerCall"`
+	// InputSchema is the JSON schema of a listed workflow's input, or null.
+	InputSchema json.RawMessage `json:"inputSchema"`
+	Meta        WorkflowMeta    `json:"meta"`
 }
 
 // WorkflowMeta is the server-owned, read-only part of a workflow.
@@ -167,6 +175,15 @@ type WorkflowPatch struct {
 	Edges       json.RawMessage  `json:"edges,omitempty"`
 	// Key sets, changes or, with Null, clears the workflow's key.
 	Key Nullable[string] `json:"key,omitzero"`
+	// IsListed true publishes the workflow at ListedSlug and needs a slug and
+	// an InputSchema; false unpublishes it. An API key cannot publish a
+	// workflow with a step that sends from the organization's wallet.
+	IsListed *bool `json:"isListed,omitempty"`
+	// ListedSlug cannot change while the workflow is listed.
+	ListedSlug       Nullable[string] `json:"listedSlug,omitzero"`
+	PriceUSDCPerCall Nullable[string] `json:"priceUsdcPerCall,omitzero"`
+	// InputSchema is a JSON schema object; {"type":"object"} takes no input.
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
 func workflowPath(id string) (string, error) {
