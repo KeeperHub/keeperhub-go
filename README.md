@@ -96,8 +96,9 @@ Every call returns one of three kinds of error:
 - `*keeperhub.APIError` for a non-2xx response. It carries `StatusCode`,
   `Code`, `Message`, `Detail`, `Hint`, `RequestID` and the raw `Body` (at
   most 64 KiB). `Code` is the response's `error` value only when it is a
-  stable code such as `invalid_input`; `Message` joins the `error`, `message`
-  and `detail` texts. Text fields are cut to 512 bytes, newlines and tabs
+  stable code, lower case such as `invalid_input` or upper case such as
+  `KEY_CONFLICT`, and is empty for prose such as `Forbidden`; `Message`
+  joins the `error`, `message` and `detail` texts. Text fields are cut to 512 bytes, newlines and tabs
   become spaces, and control, format and bidi characters are dropped.
 - `*keeperhub.DecodeError` for a 2xx response whose body cannot be decoded,
   including an empty body when a value was expected and the status is not 204.
