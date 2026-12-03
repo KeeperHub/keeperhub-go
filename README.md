@@ -2,8 +2,8 @@
 
 Go client for the [KeeperHub](https://keeperhub.com) REST API. It covers
 workflows (by id and by key), projects, tags, integrations, workflow and
-organization failure alerts, the address book, chains and action schemas,
-and exposes `DoJSON` for any other endpoint.
+organization failure alerts, the address book, the current user, chains and
+action schemas, and exposes `DoJSON` for any other endpoint.
 
 ## Install
 
@@ -204,7 +204,7 @@ for _, difference := range differences {
 }
 ```
 
-## Integrations, alerts and the address book
+## Integrations, alerts, the address book and the current user
 
 - `ListIntegrations`, `GetIntegration`, `CreateIntegration`,
   `UpdateIntegration` and `DeleteIntegration` manage stored connections.
@@ -215,6 +215,9 @@ for _, difference := range differences {
   value, an empty secret keeps the stored one, and `ClearedConfigKeys`
   removes keys. The `web3` integration (`IntegrationTypeWeb3`) is the
   organization's wallet; the server keeps it, one per organization.
+- `GetCurrentUser` returns the user the credential acts as (for an API key,
+  its creator) and, as `OrganizationID`, the organization it acts in. That
+  field is nil when there is none or when the server does not send it yet.
 - `GetOrgFailureAlerts` and `UpdateOrgFailureAlerts` read and replace an
   organization's failure alert settings. Send back the `Version` you read; a
   stale one fails with a 409 that `IsConflict` reports. A 409 can also mean
