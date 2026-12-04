@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/KeeperHub/keeperhub-go/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* add integration, org failure alert, address book and listing methods ([#8](https://github.com/KeeperHub/keeperhub-go/issues/8)) ([cc9eb20](https://github.com/KeeperHub/keeperhub-go/commit/cc9eb20cff766d10764e8881d1624221e3eff5eb))
+
 ## [0.2.0](https://github.com/KeeperHub/keeperhub-go/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
