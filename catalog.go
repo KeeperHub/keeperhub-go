@@ -3,7 +3,6 @@ package keeperhub
 import (
 	"context"
 	"net/http"
-	"net/url"
 )
 
 // Chain is a blockchain network KeeperHub supports.
@@ -59,28 +58,4 @@ func (c *Client) GetActionSchema(ctx context.Context, actionType string, opts ..
 		return nil, err
 	}
 	return &out, nil
-}
-
-// Integration is a stored connection to an external service; its config is never returned.
-type Integration struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Type      string `json:"type"`
-	IsManaged bool   `json:"isManaged"`
-	// Address is the EIP-55 wallet address of a web3 integration.
-	Address   *string `json:"address"`
-	CreatedAt string  `json:"createdAt"`
-	UpdatedAt string  `json:"updatedAt"`
-}
-
-// ListIntegrations returns the organization's integrations, filtered to
-// integrationType when it is non-empty.
-func (c *Client) ListIntegrations(ctx context.Context, integrationType string, opts ...RequestOption) ([]Integration, error) {
-	path := "/api/integrations"
-	if integrationType != "" {
-		path += "?" + url.Values{"type": {integrationType}}.Encode()
-	}
-	var out []Integration
-	_, err := c.DoJSON(ctx, http.MethodGet, path, nil, &out, opts...)
-	return out, err
 }

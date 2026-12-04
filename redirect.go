@@ -38,9 +38,10 @@ var credentialHeaders = []string{headerAuthorization, "Proxy-Authorization", "Co
 //
 // A 307 or 308 resends the method and body, so for a POST, PUT or PATCH
 // without an Idempotency-Key it is not followed either. A Client also follows
-// it for PutWorkflowByKey and CanonicalizeWorkflow, which are safe to send
-// again. A 307 or 308 that would resend a body to another origin is refused
-// with an error, whatever the method.
+// it for PutWorkflowByKey, CanonicalizeWorkflow, UpdateIntegration and
+// UpdateAddressBookEntry, which are safe to send again. A 307 or 308 that
+// would resend a body to another origin is refused with an error, whatever
+// the method.
 //
 // On a redirect to another origin than the first request, it drops every
 // header except Accept, Content-Type, User-Agent, KeeperHub-Version and the

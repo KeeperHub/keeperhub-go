@@ -23,8 +23,9 @@ const maxErrorText = 512
 // envelope, are at most 512 bytes and hold no control characters.
 type APIError struct {
 	StatusCode int
-	// Code is the envelope's "error" value when it is a stable code such as
-	// "invalid_input"; it is empty when that value is prose.
+	// Code is the envelope's "error" value when it is a stable code, either
+	// lower case such as "invalid_input" or upper case such as
+	// "KEY_CONFLICT"; it is empty when that value is prose.
 	Code string
 	// Message is a readable summary built from the code, message and detail.
 	Message string
@@ -104,13 +105,10 @@ const (
 	codeNonCanonicalDefinition = "NON_CANONICAL_DEFINITION"
 )
 
-// hasCode reports whether err is an *APIError with status and the envelope code.
+// hasCode reports whether err is an *APIError with status and Code.
 func hasCode(err error, status int, code string) bool {
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != status {
-		return false
-	}
-	return jsonString(apiErr.bodyField("error")) == code
+	return errors.As(err, &apiErr) && apiErr.StatusCode == status && apiErr.Code == code
 }
 
 // CurrentETag returns the "currentEtag" of a 412 PRECONDITION_FAILED body,
@@ -164,15 +162,20 @@ func hasStatus(err error, statuses ...int) bool {
 	return false
 }
 
-// stableCode matches an error code meant for programs, such as "invalid_input".
+// stableCode matches a lower-case error code meant for programs, such as "invalid_input".
 var stableCode = regexp.MustCompile(`^[a-z0-9_.-]+$`)
+
+// constantCode matches an upper-case error code such as "KEY_CONFLICT", but
+// not prose such as "Forbidden".
+var constantCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)
 
 // NewAPIError reads at most 64 KiB of the response body, closes it and builds
 // an APIError from the JSON "error", "message", "detail", "hint" and
-// "request_id" fields. Code is the "error" value only when it is a stable code
-// such as "invalid_input"; Message joins the "error", "message" and "detail"
-// texts with ": ", falling back to the raw body or the status text. A field
-// of an unexpected JSON type is ignored without losing the others.
+// "request_id" fields. Code is the "error" value only when it is a stable code,
+// lower case such as "invalid_input" or upper case such as "KEY_CONFLICT";
+// Message joins the "error", "message" and "detail" texts with ": ", falling
+// back to the raw body or the status text. A field of an unexpected JSON type
+// is ignored without losing the others.
 func NewAPIError(resp *http.Response) *APIError {
 	defer func() { _ = resp.Body.Close() }()
 
@@ -187,7 +190,8 @@ func NewAPIError(resp *http.Response) *APIError {
 	if json.Unmarshal(body, &fields) != nil {
 		fields = nil
 	}
-	errorText := cleanText(jsonString(fields["error"]))
+	rawError := jsonString(fields["error"])
+	errorText := cleanText(rawError)
 	detail := cleanText(jsonString(fields["detail"]))
 
 	var parts []string
@@ -205,8 +209,13 @@ func NewAPIError(resp *http.Response) *APIError {
 	}
 
 	var code string
-	if stableCode.MatchString(errorText) {
+	switch {
+	case stableCode.MatchString(errorText):
 		code = errorText
+	case constantCode.MatchString(rawError) && rawError == errorText:
+		// Taken as sent and only within the text cap, so IsKeyConflict and the
+		// like match exactly the bodies they matched before Code held them.
+		code = rawError
 	}
 
 	return &APIError{

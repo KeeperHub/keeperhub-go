@@ -112,7 +112,16 @@ func TestNewAPIError_CodeOnlyForStableCodes(t *testing.T) {
 		{`{"error":"invalid_input"}`, "invalid_input", "invalid_input"},
 		{`{"error":"wallet.not-configured_2"}`, "wallet.not-configured_2", "wallet.not-configured_2"},
 		{`{"error":"Project not found"}`, "", "Project not found"},
-		{`{"error":"UNAUTHORIZED","detail":"Invalid API key"}`, "", "UNAUTHORIZED: Invalid API key"},
+		{`{"error":"UNAUTHORIZED","detail":"Invalid API key"}`, "UNAUTHORIZED", "UNAUTHORIZED: Invalid API key"},
+		{`{"error":"SLUG_CONFLICT","message":"slug in use"}`, "SLUG_CONFLICT", "SLUG_CONFLICT: slug in use"},
+		{`{"error":"INPUT_SCHEMA_REQUIRED"}`, "INPUT_SCHEMA_REQUIRED", "INPUT_SCHEMA_REQUIRED"},
+		{`{"error":"Forbidden"}`, "", "Forbidden"},
+		{`{"error":"Not Found"}`, "", "Not Found"},
+		{`{"error":"X"}`, "", "X"},
+		{`{"error":"KEY CONFLICT"}`, "", "KEY CONFLICT"},
+		{`{"error":"Key_Conflict"}`, "", "Key_Conflict"},
+		{`{"error":" invalid_input "}`, "invalid_input", "invalid_input"},
+		{`{"error":" KEY_CONFLICT\n"}`, "", "KEY_CONFLICT"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.body, func(t *testing.T) {
@@ -196,6 +205,9 @@ func TestWorkflowErrorClassifiers(t *testing.T) {
 		{"422 non canonical", http.StatusUnprocessableEntity, `{"error":"NON_CANONICAL_DEFINITION","issues":[]}`, false, false, true},
 		{"422 other gate", http.StatusUnprocessableEntity, `{"error":"INVALID_ACTION_CONFIG"}`, false, false, false},
 		{"non-JSON 409", http.StatusConflict, `KEY_CONFLICT`, false, false, false},
+		{"padded KEY_CONFLICT", http.StatusConflict, `{"error":" KEY_CONFLICT"}`, false, false, false},
+		{"KEY_CONFLICT with a format character", http.StatusConflict, "{\"error\":\"KEY_CONFLICT\u200b\"}", false, false, false},
+		{"lower-case key_conflict", http.StatusConflict, `{"error":"key_conflict"}`, false, false, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,4 +257,22 @@ func TestAPIError_DefinitionIssuesKeepsTheValidItems(t *testing.T) {
 		{Path: "nodes[0].id", Code: "MISSING_ID", Message: "add an id"},
 		{Path: "edges[0].target", Code: "UNKNOWN_NODE", Message: "no such node"},
 	}, apiErr.DefinitionIssues())
+}
+
+func TestNewAPIError_LongUpperCaseCodeIsDropped(t *testing.T) {
+	long := strings.Repeat("A", 600)
+
+	apiErr := keeperhub.NewAPIError(newErrorResponse(t, http.StatusBadRequest, `{"error":"`+long+`"}`))
+
+	assert.Empty(t, apiErr.Code, "a code is never longer than the other text fields")
+}
+
+func TestErrorCodeHelpersReadCode(t *testing.T) {
+	keyConflict := keeperhub.NewAPIError(newErrorResponse(t, http.StatusConflict, `{"error":"KEY_CONFLICT"}`))
+	assert.Equal(t, "KEY_CONFLICT", keyConflict.Code)
+	assert.True(t, keeperhub.IsKeyConflict(keyConflict))
+
+	nonCanonical := keeperhub.NewAPIError(newErrorResponse(t, http.StatusUnprocessableEntity, `{"error":"NON_CANONICAL_DEFINITION"}`))
+	assert.Equal(t, "NON_CANONICAL_DEFINITION", nonCanonical.Code)
+	assert.True(t, keeperhub.IsNonCanonicalDefinition(nonCanonical))
 }

@@ -423,6 +423,23 @@ func TestTypedMethodsRejectUnsafeIDs(t *testing.T) {
 			return err
 		},
 		"GetActionSchema": func(id string) error { _, err := client.GetActionSchema(ctx, id); return err },
+		"GetIntegration":  func(id string) error { _, err := client.GetIntegration(ctx, id); return err },
+		"UpdateIntegration": func(id string) error {
+			_, err := client.UpdateIntegration(ctx, id, keeperhub.IntegrationPatch{})
+			return err
+		},
+		"DeleteIntegration":   func(id string) error { return client.DeleteIntegration(ctx, id) },
+		"GetOrgFailureAlerts": func(id string) error { _, err := client.GetOrgFailureAlerts(ctx, id); return err },
+		"UpdateOrgFailureAlerts": func(id string) error {
+			_, err := client.UpdateOrgFailureAlerts(ctx, id, keeperhub.OrgFailureAlertsInput{})
+			return err
+		},
+		"GetAddressBookEntry": func(id string) error { _, err := client.GetAddressBookEntry(ctx, id); return err },
+		"UpdateAddressBookEntry": func(id string) error {
+			_, err := client.UpdateAddressBookEntry(ctx, id, keeperhub.AddressBookInput{})
+			return err
+		},
+		"DeleteAddressBookEntry": func(id string) error { return client.DeleteAddressBookEntry(ctx, id) },
 	}
 
 	for name, call := range calls {
